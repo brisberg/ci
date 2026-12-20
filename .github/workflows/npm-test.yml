@@ -1,0 +1,89 @@
+# brisberg/ci — .github/workflows/npm-test.yml
+#
+# Installs an npm project, then runs its `build`, `lint` and `test` scripts,
+# skipping any it doesn't define. Read-only: deploys nothing, needs only
+# `contents: read`, so it is safe on every branch.
+#
+# Read-only companion to npm-pages.yml. See that file for the caller workflow
+# that runs both, deploying only after the tests pass.
+#
+# npm's placeholder test script ("Error: no test specified" && exit 1) is NOT
+# absent; delete it, or this workflow fails.
+#
+# If the project depends on @playwright/test, Chromium and its system libraries
+# are installed before the tests run. Browsers are cached per Playwright version.
+
+name: npm → Test
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: Escape hatch, as in npm-pages.yml.
+        type: string
+        default: "26"
+      artifacts-path:
+        description: >
+          Path (relative to the repo) to upload when the tests fail, e.g. a
+          Playwright results/traces directory. Empty uploads nothing.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+
+      - run: npm ci
+
+      # Fails fast on a project that doesn't build, even one without tests.
+      - run: npm run build --if-present
+
+      - run: npm run lint --if-present
+
+      - name: Detect Playwright
+        id: playwright
+        run: |
+          set -euo pipefail
+          pkg=node_modules/@playwright/test/package.json
+          if [ -f "$pkg" ]; then
+            echo "version=$(node -p "require('./$pkg').version")" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache Playwright browsers
+        if: steps.playwright.outputs.version
+        id: browser-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+      # System libraries live outside the cache, so they install on every run.
+      - name: Install Chromium
+        if: steps.playwright.outputs.version
+        run: |
+          if [ "${{ steps.browser-cache.outputs.cache-hit }}" = "true" ]; then
+            npx playwright install-deps chromium
+          else
+            npx playwright install --with-deps chromium
+          fi
+
+      - run: npm test --if-present
+
+      - name: Upload test artifacts
+        if: failure() && inputs.artifacts-path != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-artifacts
+          path: ${{ inputs.artifacts-path }}
+          if-no-files-found: ignore
+          retention-days: 7

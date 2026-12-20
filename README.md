@@ -116,6 +116,63 @@ through a composite action. A reusable workflow can only reference an action at 
 pinned ref, not "whatever ref I was called at", so sharing it would couple the two
 workflows' releases. Bump both together.
 
+### `npm-pages.yml` — build an npm static site, deploy it to GitHub Pages
+
+Runs `npm ci` and `npm run build`, then publishes `build-dir` (default `dist`) to the
+**calling repo's own** Pages site. It works for any framework (Vite, React, Svelte,
+plain TypeScript) whose build writes a static site to a directory.
+
+### `npm-test.yml` — install an npm project and run its checks
+
+Read-only companion to `npm-pages.yml`, safe on every branch. It runs `npm ci`, then
+`npm run build`, `npm run lint` and `npm test`, each `--if-present`. If the project
+depends on `@playwright/test`, it installs Chromium first, the same way `twine-test.yml`
+does.
+
+Call both from **one** caller, for the same reason as the Twine pair:
+
+```yaml
+name: CI
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  test:
+    permissions: { contents: read }
+    uses: brisberg/ci/.github/workflows/npm-test.yml@v2
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    permissions: { contents: read, pages: write, id-token: write }
+    uses: brisberg/ci/.github/workflows/npm-pages.yml@v2
+```
+
+| Input            | Workflow     | Default   | Why you would change it                                                         |
+| ---------------- | ------------ | --------- | ------------------------------------------------------------------------------- |
+| `build-dir`      | `npm-pages`  | `dist`    | Your build writes somewhere else (`build/` for Create React App, `out/`, ...). |
+| `node-version`   | both         | `26`      | Escape hatch. Current LTS; bumped here for every site.                         |
+| `artifacts-path` | `npm-test`   | _(empty)_ | Directory to upload when tests fail, e.g. Playwright traces.                   |
+
+Output of `npm-pages.yml`: `url`, where the site was published.
+
+#### What the caller must have
+
+- **A committed `package-lock.json`** (the workflows run `npm ci`) and a `build` script
+  that writes `<build-dir>/index.html`. The deploy fails if that file is missing.
+- **Asset URLs that work under `/<repo>/`.** Project sites are not served from `/`.
+  Either build with relative URLs (Vite: `base: './'`), or read `PAGES_BASE_PATH`,
+  which `npm-pages.yml` sets during the build to `/<repo>` (or `""` on a user site or
+  custom domain).
+- **No placeholder `test` script**, as with `twine-test.yml`.
+- **`permissions` declared in the caller**, and **Pages source set to "GitHub
+  Actions"**, both as for `twine-pages.yml`. `npm-pages.yml` runs `configure-pages`
+  first, so a wrong Pages source fails the build with an error instead of silently
+  deploying nothing.
+
+Both use the current majors of the first-party actions (`checkout@v7`, `setup-node@v7`,
+`upload-pages-artifact@v5`, `deploy-pages@v5`), which are newer than the Twine
+workflows' pins.
+
 ## Versioning
 
 Callers pin a tag, never a branch:
