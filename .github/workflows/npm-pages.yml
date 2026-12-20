@@ -1,0 +1,116 @@
+# brisberg/ci — .github/workflows/npm-pages.yml
+#
+# Builds a static site with npm and deploys it to the calling repo's own GitHub
+# Pages site. Framework-agnostic: anything whose `npm run build` writes a static
+# site to a directory (Vite, React, Svelte, plain TypeScript, ...).
+#
+# Requires a committed package-lock.json and a `build` script that writes the
+# site, with an index.html, to `build-dir` (default `dist`).
+#
+# Pair it with npm-test.yml in ONE caller workflow, so the deploy waits for the
+# tests:
+#
+#   name: CI
+#   on:
+#     push:
+#     workflow_dispatch:
+#   jobs:
+#     test:
+#       permissions: { contents: read }
+#       uses: brisberg/ci/.github/workflows/npm-test.yml@v2
+#     deploy:
+#       needs: test
+#       if: github.ref == 'refs/heads/main'
+#       permissions: { contents: read, pages: write, id-token: write }
+#       uses: brisberg/ci/.github/workflows/npm-pages.yml@v2
+#
+# `permissions` cannot be omitted. A called workflow's token can never exceed
+# what the caller granted, so declaring them here does not give them to itself.
+#
+# Project sites are served from /<repo>/, not /. The build sees that prefix as
+# PAGES_BASE_PATH ("/my-repo", or "" for a user site or custom domain). Use it,
+# or build with relative asset URLs (Vite: `base: './'`).
+
+name: npm → Pages
+
+on:
+  workflow_call:
+    inputs:
+      build-dir:
+        description: Directory `npm run build` writes the site to, relative to the repo.
+        type: string
+        default: dist
+      node-version:
+        description: >
+          Escape hatch. Defaults to the current LTS; if a future Node breaks a
+          site, it can pin back here without blocking the others.
+        type: string
+        default: "26"
+    outputs:
+      url:
+        description: Where the site was published.
+        value: ${{ jobs.deploy.outputs.url }}
+
+# Only first-party actions. No third-party action in this chain holds a token or
+# can be abandoned out from under it.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Never race two deploys, never cancel one mid-flight. Scoped per calling repo,
+# so sites do not queue behind each other.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+
+      # Fails here, with a clear error, when the repo's Pages source is not
+      # "GitHub Actions". Otherwise the deploy would silently publish nothing.
+      - id: pages
+        uses: actions/configure-pages@v6
+
+      - run: npm ci
+
+      - run: npm run build
+        env:
+          PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+
+      # Guards against a build that exits 0 without writing the site, or a
+      # wrong `build-dir`.
+      - name: Check the deploy package
+        env:
+          BUILD_DIR: ${{ inputs.build-dir }}
+        run: |
+          set -euo pipefail
+          if [ ! -s "$BUILD_DIR/index.html" ]; then
+            echo "::error::no $BUILD_DIR/index.html after npm run build. Is build-dir right?"
+            exit 1
+          fi
+          echo "built $BUILD_DIR ($(du -sh "$BUILD_DIR" | cut -f1), $(find "$BUILD_DIR" -type f | wc -l) files)"
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ inputs.build-dir }}
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
