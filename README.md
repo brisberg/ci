@@ -169,10 +169,6 @@ Output of `npm-pages.yml`: `url`, where the site was published.
   first, so a wrong Pages source fails the build with an error instead of silently
   deploying nothing.
 
-Both use the current majors of the first-party actions (`checkout@v7`, `setup-node@v7`,
-`upload-pages-artifact@v5`, `deploy-pages@v5`), which are newer than the Twine
-workflows' pins.
-
 ## Versioning
 
 Callers pin a tag, never a branch:
